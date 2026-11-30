@@ -7,6 +7,30 @@ include breaking changes, noted explicitly).
 
 ## [Unreleased]
 
+### Fixed
+- **Missed XSS and SQL injection behind look-alike sanitizers.** `html.unescape()`
+  was treated as an XSS sanitizer because its name contains "escape", and an
+  HTML escape (`html.escape`, `markupsafe.escape`, a bare `escape`) cleared SQL
+  injection. Only database escapes (`conn.escape`, `escape_string`) clear SQL now.
+- **LLM output allowlists checked on the wrong side.** In the Python and
+  JavaScript LLM data-flow rules, `if out in ALLOWED: raise` followed by a sink,
+  or `if (out !== "ok") exec(out)`, counted as validation. Guards now respect
+  which branch they protect, and a JavaScript regex guard must be anchored
+  (`/^...$/`).
+- **npm malware findings lost on a warm cache.** Editing only an npm install
+  script or `main` file (or only `package.json`) dropped that script's
+  `malware.download-exec` / `malware.credential-exfil` findings until the cache
+  was cleared.
+- **One crafted MCP tool description stopped the `agent-config` scanner.** An
+  out-of-range `\u{...}` escape raised and dropped every finding of the scanner.
+- `nephilex inventory` swapped the dependency `name`, `version` and `manifest`
+  fields, which also broke `nephilex drift --inventory`.
+- `nephilex watch` always reported "0 critical" in its cycle summary.
+- `nephilex scan -f json` with `--audience` (or with `-f table` as well) printed
+  the posture panel or table into the JSON on stdout; they go to stderr now.
+- `--scanners` dropped the `dependency-diff` scanner that `--diff` adds.
+- `metrics.duration_ms` measured only post-processing, not the scan.
+
 ## [0.12.0] - 2026-11-23
 
 ### Added
