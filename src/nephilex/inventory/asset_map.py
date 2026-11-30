@@ -20,7 +20,8 @@ def build_inventory(project: Project) -> dict[str, Any]:
             "version": version,
             "manifest": manifest,
         }
-        for eco, name, version, manifest in collect_packages(project)
+        # collect_packages yields (ecosystem, manifest_path, package, version).
+        for eco, manifest, name, version in collect_packages(project)
     ]
     summary = project.summary()
     return {

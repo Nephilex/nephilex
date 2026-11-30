@@ -272,9 +272,8 @@ class ScanEngine:
         from nephilex.analysis.verification import apply_verification_states
         from nephilex.core.evidence import attach_evidence
         from nephilex.exceptions import apply_exceptions, default_exceptions_path, load_exceptions
-        from nephilex.observability.metrics import MetricsTimer, ScanMetrics
+        from nephilex.observability.metrics import ScanMetrics
 
-        timer = MetricsTimer()
         # Evidence first: its "confirmed" grade must see only the verification
         # states that scanners and verifiers recorded, not the defaults that
         # apply_verification_states fills in from confidence.
@@ -292,7 +291,10 @@ class ScanEngine:
         result.project_summary["metrics"] = ScanMetrics(
             scanners_run=result.scanners_run,
             findings_total=len(result.findings),
-            duration_ms=timer.elapsed_ms(),
+            # The whole run, from the start of the scan (not only post-processing).
+            duration_ms=max(
+                0, int((datetime.now(timezone.utc) - result.started_at).total_seconds() * 1000)
+            ),
         ).to_dict()
 
         self._write_audit(project, audit_events, result)

@@ -91,6 +91,12 @@ def test_inventory_exports_architecture(tmp_path: Path) -> None:
     assert inv["counts"]["dependencies"] >= 1
     assert inv["counts"]["ci_cd_files"] >= 1
     assert inv["counts"]["container_files"] >= 1
+    assert {
+        "ecosystem": "PyPI",
+        "name": "django",
+        "version": "4.2",
+        "manifest": "requirements.txt",
+    } in inv["dependencies"]
     assert json.dumps(inv)
 
 

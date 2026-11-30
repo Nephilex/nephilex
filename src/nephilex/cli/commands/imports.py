@@ -151,7 +151,7 @@ def import_cmd(
 
     emit(result, fmt, output, audience=audience)
     if not quiet and ("table" in fmt or audience):
-        print_posture(result, cfg.fail_on)
+        print_posture(result, cfg.fail_on, formats=fmt, output=output)
 
     if ScanEngine(cfg).should_fail(result):
         err_console.print(

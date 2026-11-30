@@ -11,7 +11,7 @@ from nephilex.cli._common import cli_severity, split_csv
 from nephilex.cli._console import console, err_console
 from nephilex.cli.output import emit
 from nephilex.core.config import Config, ConfigError, load_project_config
-from nephilex.core.models import ScanResult
+from nephilex.core.models import ScanResult, Severity
 
 
 def watch(
@@ -108,7 +108,7 @@ def watch(
         err_console.print(
             f"[dim]- watch {outcome.snapshot_path.name}: "
             f"{len(outcome.scan.findings)} findings "
-            f"({counts.get('critical', 0)} critical)[/dim]"
+            f"({counts.get(Severity.CRITICAL.label, 0)} critical)[/dim]"
         )
         if outcome.drift:
             ds = outcome.drift.summary()

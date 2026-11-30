@@ -78,3 +78,20 @@ def test_watch_cli_registered():
     from nephilex.cli.main import app
 
     assert "watch" in typer.main.get_command(app).commands
+
+
+def test_watch_cli_counts_critical_findings(tmp_path: Path, monkeypatch) -> None:
+    # counts_by_severity() is keyed by label ("Critical"); the summary line
+    # used to look up "critical" and always printed 0.
+    from typer.testing import CliRunner
+
+    from nephilex.cli.main import app
+
+    monkeypatch.setenv("NEPHILEX_CACHE_DIR", str(tmp_path / "cache"))
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "settings.py").write_text('KEY = "AKIA' + "Q" * 16 + '"\n', encoding="utf-8")
+    res = CliRunner().invoke(
+        app, ["watch", str(proj), "--once", "-s", "secrets", "--state-dir", str(tmp_path / "s")]
+    )
+    assert "(1 critical)" in res.stderr, res.output

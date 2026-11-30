@@ -1273,7 +1273,11 @@ class PyTaint:
         cons = node.child_by_field_name("consequence")
         if cond is not None:
             self._expr(cond, scope)
-        guarded = self._guarded_names(cond, scope) if cond is not None else set()
+        # Names an allowlist vouches for when the condition is true (``in``,
+        # ``==``) and when it is false (``not in``, ``!=``, ``is None``).
+        when_true, when_false = (
+            self._guarded_names(cond, scope) if cond is not None else (set(), set())
+        )
         exits = cons is not None and self._exits(cons)
         # A branch chosen by untrusted input: what it binds is selected by that input.
         decided = self._decided_by(cond, scope) if cond is not None else {}
@@ -1281,8 +1285,8 @@ class PyTaint:
         if cond_t is not None:
             self._control.append(replace(cond_t, flavor="selector"))
         if cons is not None:
-            if guarded and not exits:
-                saved = {n: scope.pop(n) for n in list(guarded) if n in scope}
+            if when_true and not exits:
+                saved = {n: scope.pop(n) for n in list(when_true) if n in scope}
                 self._block(cons, scope)
                 for n, t in saved.items():
                     scope.setdefault(n, t)
@@ -1292,8 +1296,8 @@ class PyTaint:
             self._generic(alt, scope)
         if cond_t is not None:
             self._control.pop()
-        if guarded and exits:
-            for n in guarded:
+        if when_false and exits:
+            for n in when_false:
                 scope.pop(n, None)
 
     def _decided_by(self, cond, scope: dict[str, TaintSet]) -> TaintSet:
@@ -1359,9 +1363,26 @@ class PyTaint:
             return self._tainted_names(cur, scope)
         return set()
 
-    def _guarded_names(self, cond, scope: dict[str, TaintSet]) -> set[str]:
-        guarded: set[str] = set()
+    def _guarded_names(self, cond, scope: dict[str, TaintSet]) -> tuple[set[str], set[str]]:
+        """Names a check vouches for when ``cond`` is true, and when it is false.
+
+        ``x in ALLOWED`` / ``x == "a"`` / ``x.isdigit()`` vouch for ``x`` on the
+        true branch; ``x not in ALLOWED`` / ``x != "a"`` / ``row is None`` on the
+        false branch (after ``if ...: return``). Each enclosing ``not`` flips
+        the side. Getting the side wrong turned ``if x in ALLOWED: raise``
+        followed by a sink into a "validated" flow.
+        """
+        when_true: set[str] = set()
+        when_false: set[str] = set()
+
+        def add(node, names: set[str], positive: bool) -> None:
+            if self._negations(node, cond) % 2:
+                positive = not positive
+            (when_true if positive else when_false).update(names)
+
         for n in walk(cond):
+            guarded: set[str] = set()
+            positive = True
             if n.type == "comparison_operator":
                 ops = [self.src.text(o) for o in n.children_by_field_name("operators")]
                 operands = n.named_children
@@ -1373,19 +1394,24 @@ class PyTaint:
                     if right.type == "string" or self._tainted_names(right, scope):
                         continue  # substring / blocklist check, not an allowlist
                     guarded |= self._checked_value(left, scope)
+                    positive = op == "in"
                 elif op in ("==", "!="):
+                    positive = op == "=="
                     for a, b in ((left, right), (right, left)):
                         if b.type in ("string", "integer", "true", "false"):
                             guarded |= self._checked_value(a, scope)
                 elif op in ("is", "is not"):
                     # row = TABLE.get(key); if row is None: return  -> key was in TABLE
+                    positive = op == "is not"
                     for a, b in ((left, right), (right, left)):
                         if b.type == "none" and a.type == "identifier":
                             guarded |= self._lookups.get(self.src.text(a), set())
             elif n.type == "not_operator":
                 arg = n.child_by_field_name("argument")
                 if arg is not None and arg.type == "identifier":
+                    # ``if not row: return`` -> the lookup succeeded after it.
                     guarded |= self._lookups.get(self.src.text(arg), set())
+                    positive = False
             elif n.type == "call":
                 fn = n.child_by_field_name("function")
                 if fn is None:
@@ -1418,7 +1444,20 @@ class PyTaint:
                 elif q in ("os.path.commonpath", "os.path.commonprefix"):
                     for arg in pos:
                         guarded |= self._tainted_names(arg, scope)
-        return guarded
+            if guarded:
+                add(n, guarded, positive)
+        return when_true, when_false
+
+    @staticmethod
+    def _negations(node, cond) -> int:
+        """How many ``not`` operators enclose ``node`` inside ``cond``."""
+        count = 0
+        cur = node.parent
+        while cur is not None and cur != cond.parent:
+            if cur.type == "not_operator":
+                count += 1
+            cur = cur.parent
+        return count
 
     # --- expressions -------------------------------------------------------------
     def _expr(self, node, scope: dict[str, TaintSet]) -> None:
