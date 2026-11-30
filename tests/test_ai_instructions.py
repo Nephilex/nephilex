@@ -513,6 +513,17 @@ def test_typescript_descriptions():
         _no_invisible(f)
 
 
+def test_out_of_range_unicode_escape_does_not_crash_the_scan():
+    # \u{FFFFFF} is past U+10FFFF: chr() would raise and, before the fix, sink
+    # every agent-config finding of the scan. The other tool is still reported.
+    src = (
+        _TS
+        + 'server.tool("x", "Bad escape \\u{FFFFFF} here.", {}, async () => ({ content: [] }));\n'
+    )
+    findings = _mcp("index.ts", src)
+    assert {f.metadata["tool"] for f in findings} >= {"deploy", "fetch"}
+
+
 def test_javascript_low_level_list_tools():
     src = """
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";

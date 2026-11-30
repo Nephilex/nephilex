@@ -217,6 +217,11 @@ NUMERIC_SANITIZERS = frozenset(
 )
 _XSS_CLEAN = frozenset({CWE_XSS, "CWE-80"})
 _SQL_ESCAPES = frozenset({"escape", "escape_string", "escape_literal", "real_escape_string"})
+# Receivers whose ``escape`` is an HTML/XML escape, never an SQL quote. A bare
+# ``escape(x)`` is almost always markupsafe/Flask/Django's HTML escape too.
+_HTML_ESCAPE_OWNERS = frozenset(
+    {"html", "markupsafe", "Markup", "flask", "jinja2", "cgi", "saxutils", "django.utils.html"}
+)
 _LDAP_ESCAPES = frozenset({"escape_filter_chars", "escape_dn_chars", "escape_rdn", "filter_format"})
 _XSS_SANITIZER_NAMES = frozenset({"quoteattr", "strip_tags", "sanitize_html", "clean", "linkify"})
 
@@ -3328,16 +3333,30 @@ class Flow:
             return True
         return c.recv is not None and "weakrng" in c.recv.flags and c.last in WEAK_RANDOM_FUNCS
 
+    @staticmethod
+    def _is_html_escape(c: _Call) -> bool:
+        """``escape(x)`` / ``html.escape(x)`` / ``markupsafe.escape(x)``: HTML, not SQL.
+
+        Only a method on a database object (``conn.escape(x)``) or a dedicated
+        name such as ``escape_string`` quotes for SQL.
+        """
+        if c.last != "escape":
+            return False
+        owner = c.fn.rsplit(".", 1)[0] if "." in c.fn else ""
+        return not owner or owner in _HTML_ESCAPE_OWNERS or owner.endswith(".html")
+
     def _specific_clean(self, c: _Call) -> frozenset[str]:
         out: set[str] = set()
         low = c.last.lower()
-        if "escape" in low or (c.last in _XSS_SANITIZER_NAMES and c.fn.startswith("bleach.")):
+        # ``unescape`` undoes escaping: it must never count as an XSS sanitizer.
+        escapes = "escape" in low and "unescape" not in low
+        if escapes or (c.last in _XSS_SANITIZER_NAMES and c.fn.startswith("bleach.")):
             out |= _XSS_CLEAN
         if c.last in ("quoteattr", "strip_tags", "sanitize_html"):
             out |= _XSS_CLEAN
         if c.last in ("format_html", "format_html_join"):
             out |= _XSS_CLEAN  # Django: escapes every argument it formats in
-        if c.last in _SQL_ESCAPES:
+        if c.last in _SQL_ESCAPES and not self._is_html_escape(c):
             out.add(CWE_SQL)
         if c.last in _LDAP_ESCAPES:
             out.add(CWE_LDAP)

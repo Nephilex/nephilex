@@ -56,6 +56,25 @@ def test_empty_default_guard_keeps_taint(tmp_path, sink, rule):
     assert rule in _rules(tmp_path, "import os\n" + code)
 
 
+@pytest.mark.parametrize(
+    "escaper,reported",
+    [
+        ("html.escape(param)", True),  # HTML escaping does not quote SQL
+        ("markupsafe.escape(param)", True),
+        ("escape(param)", True),  # bare escape: markupsafe / Flask
+        ("conn.escape(param)", False),  # a database connection's escape does
+        ("conn.escape_string(param)", False),
+    ],
+)
+def test_only_sql_escapes_clear_sql_injection(tmp_path, escaper, reported):
+    code = _view(
+        f"param = request.form.get('p')\nsafe = {escaper}\n"
+        "cur.execute(\"SELECT * FROM t WHERE a = '%s'\" % safe)"
+    )
+    imports = "import html\nimport markupsafe\nfrom markupsafe import escape\n"
+    assert ("ast-sql-injection" in _rules(tmp_path, imports + code)) is reported
+
+
 def test_clean_reassignment_on_every_path_clears_taint(tmp_path):
     code = _view(
         "param = request.form.get('p')\nif param:\n    param = 'a'\nelse:\n    param = 'b'\nexec(param)"
@@ -218,6 +237,11 @@ def test_reflected_xss_from_a_flask_view(tmp_path):
         "import html\nname = request.args.get('n')\nreturn f'<p>Hello {html.escape(name)}</p>'"
     )
     assert "ast-xss" not in _rules(tmp_path, escaped)
+    # unescape undoes escaping: it is not a sanitizer.
+    unescaped = _view(
+        "import html\nname = request.args.get('n')\nreturn f'<p>Hello {html.unescape(name)}</p>'"
+    )
+    assert "ast-xss" in _rules(tmp_path, unescaped)
     as_json = _view("from flask import jsonify\nreturn jsonify(name=request.args.get('n'))")
     assert "ast-xss" not in _rules(tmp_path, as_json)
     helper = "def greet():\n    return f'<p>{request.args.get(\"n\")}</p>'\n"  # not a view

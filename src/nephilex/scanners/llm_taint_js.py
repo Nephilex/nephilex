@@ -202,6 +202,25 @@ _STRING_METHODS = {
 }
 
 
+def _anchored_regex(literal: str) -> bool:
+    """True for a regex literal like ``/^[a-z]+$/i`` that must match the whole value."""
+    body = literal[1 : literal.rfind("/")] if literal.startswith("/") else literal
+    return body.startswith("^") and body.endswith("$") and not body.endswith("\$")
+
+
+def _negations(node, cond) -> int:
+    """How many ``!`` operators enclose ``node`` inside ``cond``."""
+    count = 0
+    cur = node.parent
+    while cur is not None and cur != cond.parent:
+        if cur.type == "unary_expression":
+            op = cur.child_by_field_name("operator")
+            if op is not None and op.type == "!":
+                count += 1
+        cur = cur.parent
+    return count
+
+
 class JsTaint:
     def __init__(self, data: bytes, root, path: str, in_test: bool) -> None:
         self.src = Src(data)
@@ -478,19 +497,23 @@ class JsTaint:
             cons = node.child_by_field_name("consequence")
             if cond is not None:
                 self._expr(cond, scope)
-            guarded = self._guarded(cond, scope) if cond is not None else set()
+            # Names an allowlist vouches for when the condition is true (``===``,
+            # ``.includes``) and when it is false (``!==``, ``!ALLOWED.has(x)``).
+            when_true, when_false = (
+                self._guarded(cond, scope) if cond is not None else (set(), set())
+            )
             exits = cons is not None and self._exits(cons)
             if cons is not None:
-                if guarded and not exits:
-                    inner = {k: v for k, v in scope.items() if k not in guarded}
+                if when_true and not exits:
+                    inner = {k: v for k, v in scope.items() if k not in when_true}
                     self._stmt_or_block(cons, inner)
                 else:
                     self._stmt_or_block(cons, scope)
             alt = node.child_by_field_name("alternative")
             if alt is not None:
                 self._generic(alt, scope)
-            if guarded and exits:
-                for n in guarded:
+            if when_false and exits:
+                for n in when_false:
                     scope.pop(n, None)
             return
         if t == "for_in_statement":
@@ -621,9 +644,19 @@ class JsTaint:
             key = self.src.text(obj)
             scope[key] = _merge(scope.get(key, {}), taint)
 
-    def _guarded(self, cond, scope: dict[str, TaintSet]) -> set[str]:
-        out: set[str] = set()
+    def _guarded(self, cond, scope: dict[str, TaintSet]) -> tuple[set[str], set[str]]:
+        """Names a check vouches for when ``cond`` is true, and when it is false.
+
+        ``ALLOWED.includes(x)`` / ``x === "a"`` / an anchored ``/^...$/.test(x)``
+        vouch for ``x`` when true; ``x !== "a"`` when false. Each enclosing
+        ``!`` flips the side, so ``if (!ALLOWED.has(x)) return`` clears ``x``
+        after the return while ``if (x !== "ok") exec(x)`` does not.
+        """
+        when_true: set[str] = set()
+        when_false: set[str] = set()
         for n in walk(cond):
+            out: set[str] = set()
+            positive = True
             if n.type == "call_expression":
                 fn = n.child_by_field_name("function")
                 args = n.child_by_field_name("arguments")
@@ -641,6 +674,10 @@ class JsTaint:
                 elif pname == "hasOwn" and self.src.text(obj) == "Object" and len(argv) > 1:
                     out |= self._checked(argv[1], scope)
                 elif pname == "test" and obj is not None and obj.type == "regex":
+                    # Only a pattern anchored at both ends constrains the whole
+                    # value; /admin/.test(x) passes "admin; rm -rf /".
+                    if not _anchored_regex(self.src.text(obj)):
+                        continue
                     for a in argv:
                         out |= self._checked(a, scope)
                 elif pname == "startsWith" and obj is not None and argv:
@@ -655,13 +692,20 @@ class JsTaint:
                 right = n.child_by_field_name("right")
                 if op is None or left is None or right is None:
                     continue
-                if self.src.text(op) in ("===", "==", "!==", "!="):
+                op_text = self.src.text(op)
+                if op_text in ("===", "==", "!==", "!="):
+                    positive = op_text in ("===", "==")
                     for a, b in ((left, right), (right, left)):
                         if b.type in ("string", "number") and self.src.text(a) in scope:
                             out.add(self.src.text(a))
-                elif self.src.text(op) == "in" and not self._eval(right, scope):
+                elif op_text == "in" and not self._eval(right, scope):
                     out |= self._checked(left, scope)
-        return out
+            if not out:
+                continue
+            if _negations(n, cond) % 2:
+                positive = not positive
+            (when_true if positive else when_false).update(out)
+        return when_true, when_false
 
     def _checked(self, node, scope: dict[str, TaintSet]) -> set[str]:
         """Tainted names an allowlist test on ``node`` vouches for (``u.hostname`` -> ``u``)."""

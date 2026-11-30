@@ -24,6 +24,8 @@ from nephilex.core.models import ScanResult, Severity
 from nephilex.core.plugin import registry
 
 if TYPE_CHECKING:
+    from rich.console import Console
+
     from nephilex.remediation.pullrequest import FixOutcome
 
 
@@ -75,12 +77,14 @@ def emit(
 
     for fmt in formats:
         if fmt == "table":
+            # Keep stdout clean when a machine-readable report is written there.
+            human = err_console if machine_output_on_stdout(formats, output) else console
             if audience:
                 from nephilex.reporting.audience import render_for_audience
 
-                console.print(render_for_audience(result, audience))
+                human.print(render_for_audience(result, audience))
             else:
-                print_table(result)
+                print_table(result, human)
             continue
         cls = registry.reporters().get(fmt)
         if cls is None:
@@ -111,8 +115,9 @@ def emit(
             console.print(f"[green]Wrote {output}[/green]")
 
 
-def print_table(result: ScanResult) -> None:
+def print_table(result: ScanResult, out: Console | None = None) -> None:
     """The default console report: a summary panel and one row per finding."""
+    out = out or console
     from rich.panel import Panel
     from rich.table import Table
 
@@ -124,7 +129,7 @@ def print_table(result: ScanResult) -> None:
     counts = result.counts_by_severity()
 
     summary = " | ".join(f"{label}: {n}" for label, n in counts.items())
-    console.print(
+    out.print(
         Panel(
             f"[bold]{result.project_summary.get('name', result.target)}[/bold]\n"
             f"Aggregate risk: [bold]{result.aggregate_risk()}/100[/bold]   "
@@ -136,9 +141,9 @@ def print_table(result: ScanResult) -> None:
 
     if not findings:
         if result.errors:
-            console.print("[yellow]No findings, but one or more scanners failed.[/yellow]")
+            out.print("[yellow]No findings, but one or more scanners failed.[/yellow]")
         else:
-            console.print("[green]No findings at or above the configured severity.[/green]")
+            out.print("[green]No findings at or above the configured severity.[/green]")
         return
 
     from nephilex.core.evidence import compact_path
@@ -177,16 +182,31 @@ def print_table(result: ScanResult) -> None:
             escape(f.location.as_ref()),
             escape(f.rule_id),
         )
-    console.print(table)
+    out.print(table)
     if any(f.evidence is not None for f in findings):
-        console.print(
+        out.print(
             "[dim]Grade: confirmed (proved), likely (traced or exact match), possible "
             "(heuristic). Full evidence and verify steps: -f html, markdown, json or sarif.[/dim]"
         )
 
 
-def print_posture(result: ScanResult, fail_on: Severity | None) -> None:
-    """The security posture panel printed after the table report."""
+def machine_output_on_stdout(formats: list[str], output: Path | None) -> bool:
+    """True when a machine-readable report (JSON, SARIF, ...) is written to stdout."""
+    return output is None and any(f.lower() != "table" for f in formats)
+
+
+def print_posture(
+    result: ScanResult,
+    fail_on: Severity | None,
+    *,
+    formats: list[str] | None = None,
+    output: Path | None = None,
+) -> None:
+    """The security posture panel printed after the table report.
+
+    When a machine-readable report goes to stdout the panel goes to stderr,
+    so ``-f json`` (with ``--audience``) stays parseable.
+    """
     from rich.panel import Panel
 
     from nephilex.reporting.posture import evaluate_posture, render_posture_panel
@@ -198,7 +218,8 @@ def print_posture(result: ScanResult, fail_on: Severity | None) -> None:
         "review": "yellow",
         "fail": "red",
     }[summary.status.value]
-    console.print(
+    stream = err_console if machine_output_on_stdout(formats or [], output) else console
+    stream.print(
         Panel(
             render_posture_panel(summary),
             title="Security posture",

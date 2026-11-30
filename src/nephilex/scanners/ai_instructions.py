@@ -1850,7 +1850,11 @@ def _js_unescape(body: str) -> str:
     def repl(m: re.Match[str]) -> str:
         e = m.group(1)
         if e.startswith("u{"):
-            return chr(int(e[2:-1], 16))
+            # \u{...} takes up to 6 hex digits, but only code points up to
+            # U+10FFFF exist; JavaScript rejects larger ones, so keep the text.
+            # (A crafted value must not crash the whole agent-config scan.)
+            cp = int(e[2:-1], 16)
+            return chr(cp) if cp <= 0x10FFFF else m.group(0)
         if e.startswith("u"):
             return chr(int(e[1:], 16))
         if e.startswith("x"):

@@ -36,3 +36,39 @@ def test_inventory_stdout_is_valid_json(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     payload = json.loads(res.stdout)
     assert _LONG in json.dumps(payload)
+
+
+def test_scan_json_with_audience_and_table_keeps_stdout_parseable(tmp_path: Path) -> None:
+    # --audience (posture panel) and -f table used to print Rich output onto the
+    # same stdout as the JSON report.
+    target = str(_project(tmp_path))
+    for extra in (["--audience", "exec"], ["-f", "table"]):
+        res = runner.invoke(
+            app, ["scan", target, "-f", "json", "--no-ai", "--no-cache", "-q", *extra]
+        )
+        assert res.exit_code == 0, res.output
+        payload = json.loads(res.stdout)
+        assert "findings" in payload
+        # Scan duration covers the whole run, not only post-processing.
+        assert payload["project_summary"]["metrics"]["duration_ms"] >= 0
+
+
+def test_scanners_flag_keeps_dependency_diff(tmp_path: Path) -> None:
+    from nephilex.cli._common import build_config
+    from nephilex.core.project import Project
+
+    cfg = build_config(
+        config=None,
+        project=Project.from_path(_project(tmp_path)),
+        scanners="secrets",
+        exclude=None,
+        ai_provider=None,
+        ai_model=None,
+        no_ai=True,
+        attack_sim=False,
+        patches=False,
+        min_severity=None,
+        fail_on=None,
+        diff_ref="HEAD~1",
+    )
+    assert cfg.scanners == ["secrets", "dependency-diff"]

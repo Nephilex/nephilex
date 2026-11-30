@@ -226,6 +226,10 @@ def build_config(
         dep["reachability"] = True
         if symbol_reachability:
             dep["symbol_reachability"] = True
+    # --scanners is applied before --diff adds dependency-diff, so naming
+    # scanners on the command line cannot silently drop the diff check.
+    if scanners:
+        cfg.scanners = split_csv(scanners)
     if diff_ref:
         cfg.scanner_options.setdefault("dependency-diff", {})["ref"] = diff_ref
         if cfg.scanners and "dependency-diff" not in cfg.scanners:
@@ -238,8 +242,6 @@ def build_config(
         cfg.scanner_options.setdefault("secrets", {})["verify"] = True
     if secrets_history:
         cfg.scanner_options.setdefault("secrets", {})["history"] = True
-    if scanners:
-        cfg.scanners = split_csv(scanners)
     if exclude:
         cfg.exclude_scanners = split_csv(exclude)
     if ai_provider:

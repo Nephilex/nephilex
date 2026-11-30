@@ -314,7 +314,7 @@ def scan(
         emit(result, fmt, output, audience=audience)
 
         if not quiet and ("table" in fmt or audience):
-            print_posture(result, cfg.fail_on)
+            print_posture(result, cfg.fail_on, formats=fmt, output=output)
 
         if engine.should_fail(result):
             if engine.fails_on_errors(result):

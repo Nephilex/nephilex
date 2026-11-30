@@ -124,6 +124,35 @@ def test_allowlist_guard_clears_but_blocklist_does_not(tmp_path):
     assert hits[0].location.start_line == len(code.splitlines())  # only the blocklist case
 
 
+@pytest.mark.parametrize(
+    "guard",
+    [
+        # The check is on the wrong side: the sink runs only for values that
+        # are NOT allowlisted, or after the allowlisted value was rejected.
+        "    if out in ALLOWED:\n        raise ValueError(out)\n    os.system(out)\n",
+        "    if out not in ALLOWED:\n        os.system(out)\n",
+        "    if out == 'status':\n        return\n    os.system(out)\n",
+        "    if not (out in ALLOWED):\n        os.system(out)\n",
+    ],
+)
+def test_allowlist_guard_with_the_wrong_polarity_does_not_clear(tmp_path, guard):
+    code = OPENAI + "import os\nALLOWED = {'status', 'uptime'}\ndef f(q):\n" + GET + guard
+    assert _sinks(_scan(tmp_path, code)) == {"shell"}
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "    if out != 'status':\n        return\n    os.system(out)\n",
+        "    if not (out in ALLOWED):\n        return\n    os.system(out)\n",
+        "    if not out.isdigit():\n        return\n    os.system(out)\n",
+    ],
+)
+def test_allowlist_guard_with_the_right_polarity_clears(tmp_path, guard):
+    code = OPENAI + "import os\nALLOWED = {'status', 'uptime'}\ndef f(q):\n" + GET + guard
+    assert _sinks(_scan(tmp_path, code)) == set()
+
+
 def test_property_check_does_not_clear_the_whole_object(tmp_path):
     code = (
         "from anthropic import Anthropic\n"
@@ -273,6 +302,35 @@ def test_js_model_output_reaches_sink(tmp_path, body, sink):
     ],
 )
 def test_js_safe_use_is_not_reported(tmp_path, body):
+    findings = _scan(tmp_path, JS_HEAD + body + "}\n", "app.ts")
+    assert _hits(findings, "insecure-output-handling") == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Wrong side of the check: the sink runs for values that failed it.
+        '  if (out !== "ls") { exec(out); }\n',
+        '  if (["ls", "pwd"].includes(out)) return;\n  exec(out);\n',
+        '  if (!["ls", "pwd"].includes(out)) { exec(out); }\n',
+        # An unanchored pattern accepts "ls; rm -rf /".
+        "  if (/ls/.test(out)) { exec(out); }\n",
+    ],
+)
+def test_js_guard_with_the_wrong_polarity_does_not_clear(tmp_path, body):
+    findings = _scan(tmp_path, JS_HEAD + body + "}\n", "app.ts")
+    assert _sinks(findings) == {"shell"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '  if (out !== "ls") return;\n  exec(out);\n',
+        '  if (out === "ls") { exec(out); }\n',
+        "  if (/^[a-z]+$/.test(out)) { exec(out); }\n",
+    ],
+)
+def test_js_guard_with_the_right_polarity_clears(tmp_path, body):
     findings = _scan(tmp_path, JS_HEAD + body + "}\n", "app.ts")
     assert _hits(findings, "insecure-output-handling") == []
 
